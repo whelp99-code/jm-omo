@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# 오모냥 -> 슈퍼도리 리드로 업무 하나를 넘긴다. 요청서와 이력은 $DORI_HOME/handoffs/ 에 남는다.
+# usage: superdori-handoff --title T [--brief FILE] [--cwd DIR] [--thread REF]   (--brief가 없으면 stdin)
+# exit: 0 DELIVERED/QUEUED, 2 잘못된 인자, 3 슈퍼도리 리드 없음, 그 밖은 superdori send의 종료 코드
+set -euo pipefail
+export DORI_HOME="${DORI_HOME:-$HOME/.superagent}"
+SD="$HOME/.local/bin/superdori"
+title="" brief="" cwd="$HOME/superagent-work" thread="-"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --title) title="${2:?--title needs a value}"; shift 2 ;;
+    --brief) brief="${2:?--brief needs a value}"; shift 2 ;;
+    --cwd) cwd="${2:?--cwd needs a value}"; shift 2 ;;
+    --thread) thread="${2:?--thread needs a value}"; shift 2 ;;
+    *) echo "superdori-handoff: unknown argument $1" >&2; exit 2 ;;
+  esac
+done
+[ -n "$title" ] || { echo "superdori-handoff: --title is required" >&2; exit 2; }
+if [ -n "$brief" ]; then body=$(cat -- "$brief"); else body=$(cat); fi
+[ -n "${body//[[:space:]]/}" ] || { echo "superdori-handoff: the request text is empty" >&2; exit 2; }
+case "$cwd" in
+  "$HOME/.dori"|"$HOME/.dori/"*|"$HOME/.omo/omonyang"*) echo "superdori-handoff: $cwd belongs to Dori or Omonyang; use another work directory" >&2; exit 2 ;;
+esac
+lead=$("$SD" status 2>/dev/null | sed -n 's/^lead=\([^ ]*\).*/\1/p')
+if [ -z "$lead" ] || [ "$lead" = "-" ]; then
+  echo "SUPERDORI_DOWN: no SuperDori lead is registered in $DORI_HOME (start it with: superdori up --cwd ~/superagent-work)" >&2
+  exit 3
+fi
+id="oh-$(date +%Y%m%d-%H%M%S)-$(printf '%04x' $((RANDOM % 65536)))"
+dir="$DORI_HOME/handoffs"; mkdir -p "$dir" "$cwd"
+req="$dir/$id.md"
+{
+  printf '# %s\n\n' "$title"
+  printf -- '- handoff: %s\n- from: 오모냥\n- received: %s\n- thread: %s\n- work dir: %s\n\n## 요청\n\n' "$id" "$(date -Is)" "$thread" "$cwd"
+  printf '%s\n' "$body"
+} > "$req"
+msg="[OMONYANG-HANDOFF $id] $title
+Request file: $req
+Work directory: $cwd
+Split it into lanes and run them. Report to Omonyang only with: $HOME/.local/bin/superdori-report $id --status progress|question|blocked|done --text '<Korean report>'"
+set +e
+out=$(printf '%s' "$msg" | "$SD" send lead --from omonyang 2>&1); rc=$?
+set -e
+state=$(printf '%s' "$out" | awk '{print $1}' | head -1)
+printf '%s HANDOFF title=%q lead=%s send_rc=%s send=%s\n' "$(date -Is)" "$title" "$lead" "$rc" "${state:-?}" >> "$dir/$id.log"
+[ "$rc" -eq 0 ] || { echo "superdori-handoff: delivery to the lead failed (rc=$rc): $out" >&2; echo "HANDOFF $id FAILED $req"; exit "$rc"; }
+echo "HANDOFF $id ${state:-QUEUED} $req"

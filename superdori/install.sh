@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# 슈퍼도리를 기존 도리와 겹치지 않게 설치한다. 여러 번 실행해도 같은 결과가 된다.
+set -euo pipefail
+HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+SRC="$HOME/.local/share/superagent/src"
+PIN=395149b633436699a8e952beeaa93ee3be969434
+BUN="$HOME/.local/share/mise/installs/bun/1.4.5/bin/bun"
+HOME_DIR="$HOME/.superagent"
+[ -x "$BUN" ] || mise install bun@1.4.5
+[ -d "$SRC/.git" ] || git clone -q https://github.com/sisyphuslabs/dori-superagent "$SRC"
+git -C "$SRC" cat-file -e "$PIN^{commit}" 2>/dev/null || git -C "$SRC" fetch -q origin
+git -C "$SRC" checkout -q "$PIN"
+mkdir -p "$HOME_DIR/prompts-src" "$HOME_DIR/handoffs" "$HOME/superagent-work" "$HOME/.local/bin"
+cp "$SRC"/prompts/*.md "$HOME_DIR/prompts-src/"
+sed "s|@REPORT@|$HOME/.local/bin/superdori-report|g" "$HERE/prompts/lead-omonyang.md" >> "$HOME_DIR/prompts-src/lead.md"
+[ -f "$HOME_DIR/config.json" ] || cp "$HERE/config.json" "$HOME_DIR/config.json"
+for b in superdori superdori-handoff superdori-report; do
+  chmod +x "$HERE/bin/$b"
+  ln -sfn "$HERE/bin/$b" "$HOME/.local/bin/$b"
+done
+echo "INSTALLED src=$(git -C "$SRC" rev-parse --short HEAD) bun=$("$BUN" --version) home=$HOME_DIR"

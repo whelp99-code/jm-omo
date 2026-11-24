@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# 슈퍼도리 리드 -> 오모냥 pane 보고. 오모냥 세션이 한가할 때 전달된다(superdori send의 큐).
+# usage: superdori-report <handoff-id> --status progress|question|blocked|done [--text T]   (--text가 없으면 stdin)
+# exit: 0 DELIVERED/QUEUED, 2 잘못된 인자 또는 모르는 id, 4 오모냥 pane을 찾지 못함(보고문은 로그에 남음)
+set -euo pipefail
+export PATH="$HOME/.local/bin:$PATH"
+export DORI_HOME="${DORI_HOME:-$HOME/.superagent}"
+SD="$HOME/.local/bin/superdori"
+label="${SUPERDORI_OMONYANG_LABEL:-오모냥}"
+id="${1:-}"; [ -n "$id" ] && shift || { echo "superdori-report: give the handoff id" >&2; exit 2; }
+status="" text=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --status) status="${2:?--status needs a value}"; shift 2 ;;
+    --text) text="${2:?--text needs a value}"; shift 2 ;;
+    *) echo "superdori-report: unknown argument $1" >&2; exit 2 ;;
+  esac
+done
+case "$status" in progress|question|blocked|done) ;; *) echo "superdori-report: --status must be progress, question, blocked or done" >&2; exit 2 ;; esac
+[ -n "$text" ] || text=$(cat)
+[ -n "${text//[[:space:]]/}" ] || { echo "superdori-report: the report is empty" >&2; exit 2; }
+dir="$DORI_HOME/handoffs"; req="$dir/$id.md"; log="$dir/$id.log"
+[ -f "$req" ] || { echo "superdori-report: unknown handoff $id (no $req)" >&2; exit 2; }
+title=$(head -1 "$req" | sed 's/^# //')
+msg="[슈퍼도리 보고 $id] 상태: $status
+원 요청: $title
+$text"
+pane=$(herdr pane list 2>/dev/null | python3 -c '
+import json, sys
+label = sys.argv[1]
+panes = json.load(sys.stdin)["result"]["panes"]
+hits = [p["pane_id"] for p in panes if p.get("agent") and (p.get("display_agent") == label or p.get("title") == label)]
+print(hits[0] if len(hits) == 1 else "")
+' "$label" || true)
+if [ -z "$pane" ]; then
+  printf '%s REPORT status=%s UNDELIVERED no_single_pane_labelled=%q\n%s\n' "$(date -Is)" "$status" "$label" "$msg" >> "$log"
+  echo "superdori-report: no single live pane labelled $label; the report is kept in $log" >&2
+  exit 4
+fi
+set +e
+out=$(printf '%s' "$msg" | "$SD" send "herdr:$pane" --from superdori 2>&1); rc=$?
+set -e
+state=$(printf '%s' "$out" | awk '{print $1}' | head -1)
+printf '%s REPORT status=%s pane=%s send_rc=%s send=%s\n' "$(date -Is)" "$status" "$pane" "$rc" "${state:-?}" >> "$log"
+[ "$rc" -eq 0 ] || { echo "superdori-report: delivery failed (rc=$rc): $out" >&2; exit "$rc"; }
+echo "REPORT $id ${state:-QUEUED} herdr:$pane"
