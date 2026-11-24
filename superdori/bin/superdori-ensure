@@ -1,0 +1,135 @@
+#!/usr/bin/python3
+"""Keep SuperDori's four sessions up in herdr (superdori-ensure.timer runs this).
+
+- herdr unreachable: SKIP.
+- lead pane gone (reboot, herdr restart, workspace closed): `superdori up`, then label the workspace 슈퍼도리.
+- a role pane fell back to a shell: run that role's command in it again.
+- a role pane is missing while lanes are open: DEGRADED, exit 1 (never kill running lanes).
+One line per action on stdout.
+"""
+import json
+import os
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+HOME = Path.home()
+HERE = Path(__file__).resolve().parent.parent
+HERDR = str(HOME / ".local/bin/herdr")
+SD = str(HOME / ".local/bin/superdori")
+LABEL = "슈퍼도리"
+SHELLS = {"bash", "zsh", "fish", "sh", "dash"}
+
+
+def env():
+    out = subprocess.run(["bash", "-c", f". {shlex.quote(str(HERE / 'env.sh'))}; env -0"], capture_output=True, text=True, check=True).stdout
+    return dict(item.split("=", 1) for item in out.split("\0") if "=" in item)
+
+
+ENV = env()
+DORI_HOME = Path(ENV["DORI_HOME"])
+WORK = ENV["SUPERDORI_WORK"] if "SUPERDORI_WORK" in ENV else str(HOME / "superagent-work")
+
+
+def herdr(*args):
+    r = subprocess.run([HERDR, *args], capture_output=True, text=True)
+    start = r.stdout.find("{")
+    if r.returncode != 0 or start < 0:
+        return None
+    try:
+        return json.loads(r.stdout[start:])
+    except json.JSONDecodeError:
+        return None
+
+
+def pane(ref):
+    d = herdr("pane", "get", ref)
+    return (d or {}).get("result", {}).get("pane")
+
+
+def foreground(ref):
+    d = herdr("pane", "process-info", "--pane", ref) or {}
+    procs = d.get("result", {}).get("process_info", {}).get("foreground_processes") or []
+    return str(procs[0].get("name") or "") if procs else ""
+
+
+def open_lanes():
+    n = 0
+    for f in (DORI_HOME / "lanes").glob("*.json"):
+        try:
+            if json.loads(f.read_text()).get("status") not in ("done", "lost"):
+                n += 1
+        except (OSError, json.JSONDecodeError):
+            n += 1
+    return n
+
+
+def role_command(role, group):
+    agent = ENV["DORI_AGENT_CMD"]
+    prompts = DORI_HOME / "prompts"
+    home = f"DORI_HOME={shlex.quote(str(DORI_HOME))}"
+    return {
+        "lead": f"{agent} --append-system-prompt {shlex.quote(str(prompts / 'lead.md'))}",
+        "duty": f"{home} {agent} --append-system-prompt {shlex.quote(str(prompts / 'duty.md'))}",
+        "duty-loop": f"{home} {SD} duty --interval 60",
+        "hourly-loop": f"{home} HERDR_WORKSPACE_ID={shlex.quote(group)} {SD} loop",
+    }[role]
+
+
+def label(group):
+    spaces = (herdr("workspace", "list") or {}).get("result", {}).get("workspaces") or []
+    current = next((w.get("label") for w in spaces if w.get("workspace_id") == group), None)
+    if current != LABEL:
+        herdr("workspace", "rename", group, LABEL)
+        print(f"RENAMED {group} {current} -> {LABEL}")
+
+
+def up():
+    Path(WORK).mkdir(parents=True, exist_ok=True)
+    r = subprocess.run([SD, "up", "--cwd", WORK], cwd=WORK, capture_output=True, text=True, env={**os.environ, **ENV})
+    line = (r.stdout.strip().splitlines() or [r.stderr.strip()])[-1]
+    print(f"UP rc={r.returncode} {line}")
+    if r.returncode != 0:
+        return 1
+    lead = pane(json.loads((DORI_HOME / "roles.json").read_text())["lead"])
+    if lead:
+        label(lead["workspace_id"])
+    return 0
+
+
+def main():
+    if herdr("workspace", "list") is None:
+        print("SKIP herdr-unreachable")
+        return 0
+    try:
+        roles = json.loads((DORI_HOME / "roles.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        roles = {}
+    lead = pane(roles["lead"]) if roles.get("lead") else None
+    if lead is None:
+        return up()
+    group = lead["workspace_id"]
+    label(group)
+    missing = [r for r in ("lead", "duty", "duty-loop", "hourly-loop") if not roles.get(r) or pane(roles[r]) is None]
+    if missing:
+        lanes = open_lanes()
+        if lanes:
+            print(f"DEGRADED missing={','.join(missing)} open_lanes={lanes}: left as is")
+            return 1
+        herdr("workspace", "close", group)
+        print(f"CLOSED {group} missing={','.join(missing)} open_lanes=0")
+        return up()
+    acted = False
+    for role in ("lead", "duty", "duty-loop", "hourly-loop"):
+        if foreground(roles[role]) in SHELLS:
+            herdr("pane", "run", roles[role], role_command(role, group))
+            print(f"RELAUNCH {role} {roles[role]}")
+            acted = True
+    if not acted:
+        print(f"OK lead={roles['lead']} workspace={group}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,13 +1,5 @@
 #!/usr/bin/env bash
-# 슈퍼도리(dori-superagent 하네스) 실행기. 기존 도리(~/.dori)와 겹치지 않게 상태, 프롬프트, 에이전트 명령을 고정한다.
+# 슈퍼도리(dori-superagent 하네스) 실행기. 경로와 환경은 ../env.sh 한 곳에서 정한다.
 set -euo pipefail
-SUPERDORI_SRC="${SUPERDORI_SRC:-$HOME/.local/share/superagent/src}"
-SUPERDORI_BUN="${SUPERDORI_BUN:-$HOME/.local/share/mise/installs/bun/1.4.5/bin/bun}"
-# The harness spawns `bun` by name; it must be the pinned 1.4.5, not a mise shim or the system 1.4.2.
-export PATH="$(dirname "$SUPERDORI_BUN"):$HOME/.local/bin:$HOME/.bun/bin:$PATH"
-export DORI_HOME="${DORI_HOME:-$HOME/.superagent}"
-export DORI_PROMPTS_DIR="$DORI_HOME/prompts-src"
-export DORI_TELEMETRY=0
-export DORI_CMD="$HOME/.local/bin/superdori"
-export DORI_AGENT_CMD="${SUPERDORI_AGENT_CMD:-$HOME/.bun/bin/omo --model chatgpt-subscription/gpt-6.1-sol:medium}"
+. "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/../env.sh"
 exec "$SUPERDORI_BUN" "$SUPERDORI_SRC/src/cli.ts" "$@"

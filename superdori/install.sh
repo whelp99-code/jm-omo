@@ -14,8 +14,14 @@ mkdir -p "$HOME_DIR/prompts-src" "$HOME_DIR/handoffs" "$HOME/superagent-work" "$
 cp "$SRC"/prompts/*.md "$HOME_DIR/prompts-src/"
 sed "s|@REPORT@|$HOME/.local/bin/superdori-report|g" "$HERE/prompts/lead-omonyang.md" >> "$HOME_DIR/prompts-src/lead.md"
 [ -f "$HOME_DIR/config.json" ] || cp "$HERE/config.json" "$HOME_DIR/config.json"
-for b in superdori superdori-handoff superdori-report; do
+for b in superdori superdori-handoff superdori-report superdori-ensure; do
   chmod +x "$HERE/bin/$b"
   ln -sfn "$HERE/bin/$b" "$HOME/.local/bin/$b"
 done
+mkdir -p "$HOME/.config/systemd/user"
+for u in superdori-ensure.service superdori-ensure.timer; do
+  ln -sfn "$HERE/systemd/$u" "$HOME/.config/systemd/user/$u"
+done
+systemctl --user daemon-reload
+systemctl --user enable --now superdori-ensure.timer >/dev/null
 echo "INSTALLED src=$(git -C "$SRC" rev-parse --short HEAD) bun=$("$BUN" --version) home=$HOME_DIR"
