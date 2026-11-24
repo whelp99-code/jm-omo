@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
-# 슈퍼도리 리드 -> 오모냥 pane 보고. 오모냥 세션이 한가할 때 전달된다(superdori send의 큐).
+# 슈퍼도리 리드 -> 오모냥 보고.
+#  1. 오모냥 TUI pane(작업공간 라벨 '오모냥'의 유일한 pane)을 herdr가 agent로 보고 있으면 superdori send 큐로 넣는다(한가할 때 전달).
+#  2. 아니면 오모냥 RPC 세션(omonyang-inbox-pump가 Slack 일을 넣는 세션) 중 유휴 세션에 omo host session prompt로 넣는다.
+#     herdr의 agent 표시는 사라질 때가 있다(2026-11-25 살아 있는 오모냥 TUI가 agent=None). 그때 pane 큐는 전달되지 않는다.
+#  3. RPC도 안 되면 pane이 있으면 큐에 넣어 두고, pane도 없으면 로그에만 남긴다.
 # usage: superdori-report <handoff-id> --status progress|question|blocked|done [--text T]   (--text가 없으면 stdin)
-# exit: 0 DELIVERED/QUEUED, 2 잘못된 인자 또는 모르는 id, 4 오모냥 pane을 찾지 못함(보고문은 로그에 남음)
+# exit: 0 DELIVERED/QUEUED/RPC, 2 잘못된 인자 또는 모르는 id, 4 전달할 곳 없음(보고문은 로그에 남음)
+# env: SUPERDORI_OMONYANG_LABEL(기본 오모냥), SUPERDORI_OMONYANG_RPC_SESSIONS(기본: omonyang-inbox-pump의 OMO_RPC_SESSIONS)
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
 export DORI_HOME="${DORI_HOME:-$HOME/.superagent}"
@@ -25,22 +30,89 @@ title=$(head -1 "$req" | sed 's/^# //')
 msg="[슈퍼도리 보고 $id] 상태: $status
 원 요청: $title
 $text"
-pane=$(herdr pane list 2>/dev/null | python3 -c '
-import json, sys
-label = sys.argv[1]
-panes = json.load(sys.stdin)["result"]["panes"]
-hits = [p["pane_id"] for p in panes if p.get("agent") and (p.get("display_agent") == label or p.get("title") == label)]
-print(hits[0] if len(hits) == 1 else "")
-' "$label" || true)
-if [ -z "$pane" ]; then
-  printf '%s REPORT status=%s UNDELIVERED no_single_pane_labelled=%q\n%s\n' "$(date -Is)" "$status" "$label" "$msg" >> "$log"
-  echo "superdori-report: no single live pane labelled $label; the report is kept in $log" >&2
-  exit 4
-fi
-set +e
-out=$(printf '%s' "$msg" | "$SD" send "herdr:$pane" --from superdori 2>&1); rc=$?
-set -e
-state=$(printf '%s' "$out" | awk '{print $1}' | head -1)
-printf '%s REPORT status=%s pane=%s send_rc=%s send=%s\n' "$(date -Is)" "$status" "$pane" "$rc" "${state:-?}" >> "$log"
-[ "$rc" -eq 0 ] || { echo "superdori-report: delivery failed (rc=$rc): $out" >&2; exit "$rc"; }
-echo "REPORT $id ${state:-QUEUED} herdr:$pane"
+route=$(SD_LABEL="$label" SD_MSG="$msg" python3 - <<'PY'
+import json, os, subprocess
+
+home = os.path.expanduser("~")
+os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+label, msg = os.environ["SD_LABEL"], os.environ["SD_MSG"]
+
+
+def herdr(*args):
+    r = subprocess.run(["herdr", *args], capture_output=True, text=True)
+    start = r.stdout.find("{")
+    return {} if r.returncode or start < 0 else json.loads(r.stdout[start:]).get("result", {})
+
+
+spaces = herdr("workspace", "list").get("workspaces") or []
+panes = herdr("pane", "list").get("panes") or []
+ids = [w["workspace_id"] for w in spaces if w.get("label") == label]
+mine = [p for p in panes if len(ids) == 1 and p.get("workspace_id") == ids[0]]
+pane = mine[0] if len(mine) == 1 else None
+if pane and pane.get("agent"):
+    print(f"PANE {pane['pane_id']}")
+    raise SystemExit
+
+sessions = os.environ.get("SUPERDORI_OMONYANG_RPC_SESSIONS")
+if sessions is None:
+    shown = subprocess.run(["systemctl", "--user", "show", "omonyang-inbox-pump.service", "-p", "Environment"],
+                           capture_output=True, text=True).stdout
+    sessions = next((t.split("=", 1)[1] for t in shown.replace("Environment=", " ").split() if t.startswith("OMO_RPC_SESSIONS=")), "")
+OMO = [f"{home}/.bun/bin/bun", f"{home}/.bun/install/global/node_modules/omo-ai/bin/omo.js", "host", "session"]
+
+
+def omo(*args, timeout):
+    try:
+        r = subprocess.run([*OMO, *args, "--json"], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None
+    lines = (r.stdout or "").strip().splitlines()
+    try:
+        return json.loads(lines[-1]) if lines else None
+    except json.JSONDecodeError:
+        return None
+
+
+def busy(state):
+    if not state:
+        return True
+    lc = state.get("lifecycle") or {}
+    if lc.get("state") == "done":
+        return False
+    return state.get("isStreaming") is True or lc.get("runActive") is True
+
+
+note = ("(오모냥 TUI가 지금 메시지를 받을 수 없어 오모냥 RPC 세션으로 전달함. "
+        "처리 규칙: /home/jm/.omo/omonyang/AGENTS.md 'SuperDori delegation' 섹션)\n")
+for sid in [s for s in sessions.split(",") if s]:
+    d = omo("state", sid, timeout=25)
+    if d and not busy(d.get("state")):
+        r = omo("prompt", sid, note + msg, timeout=90)
+        if r and r.get("disposition") == "started":
+            print(f"RPC {sid}")
+            raise SystemExit
+print(f"PANE {pane['pane_id']}" if pane else "NONE")
+PY
+)
+case "$route" in
+  "RPC "*)
+    sid=${route#RPC }
+    printf '%s REPORT status=%s via=rpc:%s send=STARTED\n' "$(date -Is)" "$status" "$sid" >> "$log"
+    echo "REPORT $id DELIVERED rpc:$sid"
+    ;;
+  "PANE "*)
+    pane=${route#PANE }
+    set +e
+    out=$(printf '%s' "$msg" | "$SD" send "herdr:$pane" --from superdori 2>&1); rc=$?
+    set -e
+    state=$(printf '%s' "$out" | awk '{print $1}' | head -1)
+    printf '%s REPORT status=%s pane=%s send_rc=%s send=%s\n' "$(date -Is)" "$status" "$pane" "$rc" "${state:-?}" >> "$log"
+    [ "$rc" -eq 0 ] || { echo "superdori-report: delivery failed (rc=$rc): $out" >&2; exit "$rc"; }
+    echo "REPORT $id ${state:-QUEUED} herdr:$pane"
+    ;;
+  *)
+    printf '%s REPORT status=%s UNDELIVERED no_pane_labelled=%q no_idle_rpc_session\n%s\n' "$(date -Is)" "$status" "$label" "$msg" >> "$log"
+    echo "superdori-report: no Omonyang pane labelled $label and no idle Omonyang RPC session; the report is kept in $log" >&2
+    exit 4
+    ;;
+esac

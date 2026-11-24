@@ -36,7 +36,7 @@ superdori/install.sh    # 하네스 395149b, bun 1.4.5, 프롬프트, ~/.local/b
 1. 오모냥: `superdori-handoff --title '제목' --brief 요청서.md [--cwd DIR] [--thread 원래스레드]`
 2. 리드: `[OMONYANG-HANDOFF <id>]`를 받아 레인으로 나눠 `superdori start`
 3. 레인: `superdori report`, `superdori ready ... --evidence`
-4. 리드: `superdori-report <id> --status progress|question|blocked|done --text '보고'`가 오모냥 pane에 `[슈퍼도리 보고 <id>]`로 들어간다(오모냥이 한가할 때 전달)
+4. 리드: `superdori-report <id> --status progress|question|blocked|done --text '보고'`가 오모냥 pane에 `[슈퍼도리 보고 <id>]`로 들어간다(오모냥이 한가할 때 전달). herdr가 그 pane의 agent를 못 보면(2026-11-25에 실제로 있었다) pane 큐는 전달되지 않으므로, omonyang-inbox-pump와 같은 오모냥 RPC 세션 중 유휴 세션에 `omo host session prompt`로 넣는다. 둘 다 안 되면 exit 4로 로그에만 남긴다
 5. 오모냥: 사장님께 원래 스레드로 전달
 
 기록: `~/.superagent/handoffs/<id>.md`(요청서), `<id>.log`(전달·보고 이력)
