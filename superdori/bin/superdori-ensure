@@ -65,12 +65,56 @@ def open_lanes():
     return n
 
 
+def resume_argv(role):
+    path = DORI_HOME / "resume" / f"{role}.argv.json"
+    try:
+        spec = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    argv = spec.get("argv")
+    if not isinstance(argv, list) or not argv or not all(isinstance(x, str) and x for x in argv):
+        return None
+    if argv[0] != "omo" or "--session" not in argv:
+        return None
+    return argv
+
+
+def lead_relaunch_decision(binding, spec_argv):
+    """binding is a host-native session id, or None when the pane has no such binding.
+
+    None never launches. It also does not fall back to a fresh lead.
+    """
+    if not binding:
+        return ("HOLD", "unproven-lead-session")
+    if not spec_argv or "--session" not in spec_argv:
+        return ("HOLD", "no-proven-resume-argv")
+    try:
+        session = spec_argv[spec_argv.index("--session") + 1]
+    except IndexError:
+        return ("HOLD", "resume-argv-missing-session")
+    if binding not in session:
+        return ("HOLD", "binding-mismatch")
+    return ("RUN", spec_argv)
+
+
+def host_lead_binding():
+    """Herdr agent info and the lead cmdline carry no session id. Do not infer one."""
+    return None
+
+
 def role_command(role, group):
     agent = ENV["DORI_AGENT_CMD"]
     prompts = DORI_HOME / "prompts"
     home = f"DORI_HOME={shlex.quote(str(DORI_HOME))}"
+    if role == "lead":
+        decision, payload = lead_relaunch_decision(host_lead_binding(), resume_argv("lead"))
+        if decision != "RUN":
+            return None
+        return " ".join(shlex.quote(x) for x in payload)
+    same = resume_argv(role)
+    if same and role == "duty":
+        return " ".join(shlex.quote(x) for x in same)
     return {
-        "lead": f"{agent} --append-system-prompt {shlex.quote(str(prompts / 'lead.md'))}",
         "duty": f"{home} {agent} --append-system-prompt {shlex.quote(str(prompts / 'duty.md'))}",
         "duty-loop": f"{home} {SD} duty --interval 60",
         "hourly-loop": f"{home} HERDR_WORKSPACE_ID={shlex.quote(group)} {SD} loop",
@@ -123,7 +167,12 @@ def main():
     acted = False
     for role in ("lead", "duty", "duty-loop", "hourly-loop"):
         if foreground(roles[role]) in SHELLS:
-            herdr("pane", "run", roles[role], role_command(role, group))
+            command = role_command(role, group)
+            if command is None:
+                print(f"HOLD {role} {roles[role]} unproven-lead-session")
+                acted = True
+                continue
+            herdr("pane", "run", roles[role], command)
             print(f"RELAUNCH {role} {roles[role]}")
             acted = True
     if not acted:
