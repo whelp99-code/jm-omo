@@ -15,7 +15,7 @@
 ## 설치와 가동
 
 ```sh
-superdori/install.sh    # 하네스 395149b, bun 1.4.5, 프롬프트, ~/.local/bin 링크, superdori-ensure.timer 활성화
+superdori/install.sh    # 하네스 8a505f5, bun 1.4.5, 프롬프트, ~/.local/bin 링크, superdori-ensure.timer 활성화
 ```
 
 가동은 `superdori-ensure.timer`가 맡는다(부팅 90초 뒤, 그 뒤 5분마다). `superdori-ensure`는 다음 중 하나를 한 줄로 남긴다.
