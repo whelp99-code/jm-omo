@@ -4,7 +4,8 @@
 # exit: 0 DELIVERED/QUEUED, 2 잘못된 인자, 3 슈퍼도리 리드 없음, 그 밖은 superdori send의 종료 코드
 set -euo pipefail
 export DORI_HOME="${DORI_HOME:-$HOME/.superagent}"
-SD="$HOME/.local/bin/superdori"
+HERE=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
+SD="${SUPERDORI_BIN:-$HERE/superdori}"
 title="" brief="" cwd="$HOME/superagent-work" thread="-"
 while [ $# -gt 0 ]; do
   case "$1" in

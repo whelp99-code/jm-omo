@@ -10,7 +10,8 @@
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
 export DORI_HOME="${DORI_HOME:-$HOME/.superagent}"
-SD="$HOME/.local/bin/superdori"
+HERE=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
+SD="${SUPERDORI_BIN:-$HERE/superdori}"
 label="${SUPERDORI_OMONYANG_LABEL:-오모냥}"
 id="${1:-}"; [ -n "$id" ] && shift || { echo "superdori-report: give the handoff id" >&2; exit 2; }
 status="" text=""
