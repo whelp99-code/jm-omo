@@ -9,8 +9,7 @@ HOME_DIR="$HOME/.superagent"
 [ -x "$BUN" ] || mise install bun@1.4.5
 [ -d "$SRC/.git" ] || git clone -q https://github.com/sisyphuslabs/dori-superagent "$SRC"
 git -C "$SRC" cat-file -e "$PIN^{commit}" 2>/dev/null || git -C "$SRC" fetch -q origin
-git -C "$SRC" checkout -q main
-git -C "$SRC" merge --ff-only "$PIN"
+git -C "$SRC" checkout -q --detach "$PIN"
 mkdir -p "$HOME_DIR/prompts-src" "$HOME_DIR/handoffs" "$HOME/superagent-work" "$HOME/.local/bin"
 cp "$SRC"/prompts/*.md "$HOME_DIR/prompts-src/"
 if ! grep -q "This harness: SuperDori" "$HOME_DIR/prompts-src/lead.md"; then

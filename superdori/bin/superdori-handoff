@@ -19,6 +19,7 @@ done
 [ -n "$title" ] || { echo "superdori-handoff: --title is required" >&2; exit 2; }
 if [ -n "$brief" ]; then body=$(cat -- "$brief"); else body=$(cat); fi
 [ -n "${body//[[:space:]]/}" ] || { echo "superdori-handoff: the request text is empty" >&2; exit 2; }
+cwd=$(realpath -m -- "$cwd") || { echo "superdori-handoff: cannot resolve the work directory" >&2; exit 2; }
 case "$cwd" in
   "$HOME/.dori"|"$HOME/.dori/"*|"$HOME/.omo/omonyang"*) echo "superdori-handoff: $cwd belongs to Dori or Omonyang; use another work directory" >&2; exit 2 ;;
 esac

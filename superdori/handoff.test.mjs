@@ -6,6 +6,7 @@ import { join } from "node:path";
 const root = import.meta.dir;
 const handoff = join(root, "bin/superdori-handoff");
 const report = join(root, "bin/superdori-report");
+const slack = join(root, "bin/slack-listen.mjs");
 
 const fakeBin = (home, lead, pane) => {
   const bin = join(home, "bin");
@@ -16,7 +17,7 @@ const fakeBin = (home, lead, pane) => {
     `#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_LOG"
 if [ "$1" = status ]; then printf 'lead=%s\\n' "$FAKE_LEAD"; exit 0; fi
-if [ "$1" = send ]; then cat >> "$FAKE_LOG"; printf 'QUEUED\\n'; exit 0; fi
+if [ "$1" = send ]; then cat >> "$FAKE_LOG"; printf 'QUEUED\\n'; exit "\${FAKE_SEND_RC:-0}"; fi
 echo unexpected >&2; exit 9
 `,
   );
@@ -53,8 +54,8 @@ fi
   };
 };
 
-const run = (cmd, args, env, stdin = "요청 본문\n") =>
-  Bun.spawnSync([cmd, ...args], { env, stdin: Buffer.from(stdin), stdout: "pipe", stderr: "pipe" });
+const run = (cmd, args, env, stdin = "요청 본문\n", cwd = root) =>
+  Bun.spawnSync([cmd, ...args], { env, cwd, stdin: Buffer.from(stdin), stdout: "pipe", stderr: "pipe" });
 
 describe("superdori handoff guards", () => {
   test("rejects a Dori work directory before calling the lead", () => {
@@ -78,7 +79,7 @@ describe("superdori handoff guards", () => {
   test("records a handoff and queues it to the lead", () => {
     const home = mkdtempSync(join(tmpdir(), "sd-"));
     const { env, log } = fakeBin(home, "w9:p1", "0");
-    const result = run(handoff, ["--title", "조사", "--cwd", join(home, "work")], env, "본문\n");
+    const result = run(handoff, ["--title", "조사", "--cwd", "."], env, "본문\n", home);
     expect(result.exitCode).toBe(0);
     const out = result.stdout.toString();
     expect(out).toContain("HANDOFF oh-");
@@ -86,7 +87,33 @@ describe("superdori handoff guards", () => {
     const sent = readFileSync(log, "utf8");
     expect(sent).toContain("send lead --from omonyang");
     expect(sent).toContain("[OMONYANG-HANDOFF oh-");
+    expect(sent).toContain(`Work directory: ${home}`);
   });
+});
+
+test("Slack handoffs support reporting and quarantine uncertain sends across processes", () => {
+  const home = mkdtempSync(join(tmpdir(), "sd-"));
+  const { env, log } = fakeBin(home, "w9:p1", "1");
+  const inbox = join(env.DORI_HOME, "slack-inbox");
+  const event = { channel: "D123", ts: "1.2", thread_ts: "1.1", text: "Slack request" };
+  const listen = (event, overrides = {}) =>
+    run(process.execPath, [slack, "--once"], { ...env, ...overrides }, JSON.stringify(event));
+
+  expect(listen(event, { FAKE_SEND_RC: "5" }).stdout.toString()).toContain("SEND_FAIL");
+  expect(JSON.parse(readFileSync(join(inbox, "D123-1.2.json.attempted"), "utf8"))).toEqual(event);
+  const attempted = readFileSync(log, "utf8");
+  expect(listen(event).stdout.toString()).toContain("DUP");
+  const legacy = { ...event, ts: "1.3" };
+  writeFileSync(join(inbox, "D123-1.3.json"), JSON.stringify(legacy));
+  expect(listen(legacy).stdout.toString()).toContain("DUP");
+  expect(readFileSync(log, "utf8")).toBe(attempted);
+
+  expect(listen({ ...event, ts: "1.4" }).stdout.toString()).toContain("DELIVERED");
+  const [, id, request] = readFileSync(log, "utf8").slice(attempted.length)
+    .match(/\[OMONYANG-HANDOFF (oh-[^\]]+)\][^\n]*\nRequest file: ([^\n]+)/);
+  expect(readFileSync(request, "utf8")).toContain("- thread: D123:1.1");
+  expect(readFileSync(request, "utf8")).toContain("Slack request");
+  expect(run(report, [id, "--status", "question", "--text", "확인"], env).exitCode).toBe(0);
 });
 
 describe("superdori report guards", () => {

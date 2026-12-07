@@ -1,15 +1,16 @@
 #!/usr/bin/env bun
 // SuperDori Slack socket. Same app token as the old Omonyang listener. Mentions go to the lead, not the Omonyang inbox.
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const HOME = process.env.HOME ?? "/home/jm";
-const STATE = process.env.SUPERDORI_SLACK_STATE || join(HOME, ".superagent");
+const STATE = process.env.SUPERDORI_SLACK_STATE || process.env.DORI_HOME || join(HOME, ".superagent");
 const INBOX = join(STATE, "slack-inbox");
 const THREADS = join(STATE, "slack-threads.json");
 const SELF_USER = "U0C4SUMDD98";
 const SELF_BOT = "B0C5MDKH4AU";
-const SEND = process.env.SUPERDORI_SEND || join(HOME, ".local/bin/superdori");
+const HANDOFF = fileURLToPath(new URL("./superdori-handoff", import.meta.url));
 
 const keyOf = (e) => `${e.channel}:${e.ts}`;
 const threadKey = (e) => (e.thread_ts ? `${e.channel}:${e.thread_ts}` : "");
@@ -42,60 +43,54 @@ const body = (e) => {
   return [
     `[SLACK ${e.channel}:${e.ts} thread=${e.thread_ts || "-"} user=${e.user || "-"}]`,
     text || "(no text)",
-    "슈퍼도리 리드가 이 스레드에 답한다. 결재, 송금, 세무 전송, 외부 메일은 하지 않는다.",
+    "결재, 송금, 세무 전송, 외부 메일은 하지 않는다.",
   ].join("\n");
 };
 
-const sendLead = (text) =>
-  new Promise((resolve) => {
-    const child = Bun.spawn([SEND, "send", "lead", "--from", "slack"], {
-      stdin: "pipe",
-      stdout: "pipe",
-      stderr: "pipe",
-      env: process.env,
-    });
-    child.stdin.write(text);
-    child.stdin.end();
-    child.exited.then(async (code) => {
-      const out = await new Response(child.stdout).text();
-      const err = await new Response(child.stderr).text();
-      resolve({ code, out: (out + err).trim() });
-    });
+const handoff = async (e) => {
+  const child = Bun.spawn([HANDOFF, "--title", `Slack ${keyOf(e)}`, "--thread", `${e.channel}:${e.thread_ts || e.ts}`], {
+    stdin: Buffer.from(body(e)),
+    stdout: "ignore",
+    stderr: "ignore",
+    env: {
+      ...process.env,
+      DORI_HOME: STATE,
+      SUPERDORI_BIN: process.env.SUPERDORI_SEND || process.env.SUPERDORI_BIN || join(HOME, ".local/bin/superdori"),
+    },
   });
+  return child.exited;
+};
 
-export const deliver = async (e, threads, { send = sendLead } = {}) => {
+export const deliver = async (e, threads) => {
   if (!admit(e, threads)) return "DROP";
   mkdirSync(INBOX, { recursive: true });
   const file = join(INBOX, `${e.channel}-${e.ts}.json`);
   const sent = `${file}.sent`;
+  const attempted = `${file}.attempted`;
+  // Legacy .json files also represent potentially attempted deliveries.
   if (existsSync(file) || existsSync(sent)) return "DUP";
-  writeFileSync(file, JSON.stringify(e), { mode: 0o600 });
+  try {
+    writeFileSync(attempted, JSON.stringify(e), { mode: 0o600, flag: "wx" });
+  } catch (error) {
+    if (error.code === "EEXIST") return "DUP";
+    throw error;
+  }
+  // The prior attempt may have completed after our first check.
+  if (existsSync(sent)) {
+    unlinkSync(attempted);
+    return "DUP";
+  }
   const thread = e.thread_ts || e.ts;
   threads.add(`${e.channel}:${thread}`);
   saveThreads(threads);
-  const result = await send(body(e));
-  const queued = /QUEUED|kept in its inbox/.test(result.out);
-  if (result.code !== 0 && !queued) {
-    console.log(`SEND_FAIL ${keyOf(e)} ${result.out.slice(0, 200)}`);
+  const code = await handoff(e);
+  if (code !== 0) {
+    console.log(`SEND_FAIL ${keyOf(e)} rc=${code}`);
     return "SEND_FAIL";
   }
-  renameSync(file, sent);
-  console.log(`DELIVERED ${keyOf(e)} ${result.out.slice(0, 120)}`);
+  renameSync(attempted, sent);
+  console.log(`DELIVERED ${keyOf(e)}`);
   return "DELIVERED";
-};
-
-const replay = async (threads) => {
-  if (!existsSync(INBOX)) return;
-  for (const name of readdirSync(INBOX)) {
-    if (!name.endsWith(".json")) continue;
-    const file = join(INBOX, name);
-    const e = JSON.parse(readFileSync(file, "utf8"));
-    const result = await sendLead(body(e));
-    if (result.code === 0) {
-      renameSync(file, `${file}.sent`);
-      console.log(`REPLAYED ${keyOf(e)}`);
-    }
-  }
 };
 
 const once = async () => {
@@ -115,7 +110,6 @@ const once = async () => {
 
 const listen = async () => {
   const threads = loadThreads();
-  await replay(threads);
   const { SlackBotClient, SlackBotListener } = await import(
     "/home/jm/.nvm/versions/node/v24.19.0/lib/node_modules/agent-messenger/dist/src/platforms/slackbot/index.js"
   );
