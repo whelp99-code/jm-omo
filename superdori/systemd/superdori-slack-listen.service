@@ -1,0 +1,16 @@
+[Unit]
+Description=SuperDori Slack socket listener
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/jm/jm-omo/superdori
+Environment=HOME=/home/jm
+ExecStart=/home/jm/.bun/bin/bun /home/jm/jm-omo/superdori/bin/slack-listen.mjs
+Restart=always
+RestartSec=2
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target

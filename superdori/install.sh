@@ -22,9 +22,10 @@ for b in superdori superdori-handoff superdori-report superdori-ensure; do
   ln -sfn "$HERE/bin/$b" "$HOME/.local/bin/$b"
 done
 mkdir -p "$HOME/.config/systemd/user"
-for u in superdori-ensure.service superdori-ensure.timer; do
+for u in superdori-ensure.service superdori-ensure.timer superdori-slack-listen.service; do
   ln -sfn "$HERE/systemd/$u" "$HOME/.config/systemd/user/$u"
 done
 systemctl --user daemon-reload
 systemctl --user enable --now superdori-ensure.timer >/dev/null
+systemctl --user enable --now superdori-slack-listen.service >/dev/null
 echo "INSTALLED src=$(git -C "$SRC" rev-parse --short HEAD) bun=$("$BUN" --version) home=$HOME_DIR"
