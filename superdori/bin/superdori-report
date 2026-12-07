@@ -3,9 +3,9 @@
 #  1. 오모냥 TUI pane(작업공간 라벨 '오모냥'의 유일한 pane)을 herdr가 agent로 보고 있으면 superdori send 큐로 넣는다(한가할 때 전달).
 #  2. 아니면 오모냥 RPC 세션(omonyang-inbox-pump가 Slack 일을 넣는 세션) 중 유휴 세션에 omo host session prompt로 넣는다.
 #     herdr의 agent 표시는 사라질 때가 있다(2026-11-25 살아 있는 오모냥 TUI가 agent=None). 그때 pane 큐는 전달되지 않는다.
-#  3. RPC도 안 되면 pane이 있으면 큐에 넣어 두고, pane도 없으면 로그에만 남긴다.
+#  3. RPC 전송을 시도한 세션이 없으면 pane 큐로 넘긴다. 전송 결과가 불확실하면 로그에 남기고 중단한다.
 # usage: superdori-report <handoff-id> --status progress|question|blocked|done [--text T]   (--text가 없으면 stdin)
-# exit: 0 DELIVERED/QUEUED/RPC, 2 잘못된 인자 또는 모르는 id, 4 전달할 곳 없음(보고문은 로그에 남음)
+# exit: 0 DELIVERED/QUEUED/RPC, 2 잘못된 인자 또는 모르는 id, 4 전달할 곳 없음 또는 RPC 결과 불확실
 # env: SUPERDORI_OMONYANG_LABEL(기본 오모냥), SUPERDORI_OMONYANG_RPC_SESSIONS(기본: omonyang-inbox-pump의 OMO_RPC_SESSIONS)
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH"
@@ -65,11 +65,14 @@ OMO = [f"{home}/.bun/bin/bun", f"{home}/.bun/install/global/node_modules/omo-ai/
 def omo(*args, timeout):
     try:
         r = subprocess.run([*OMO, *args, "--json"], capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode:
         return None
     lines = (r.stdout or "").strip().splitlines()
     try:
-        return json.loads(lines[-1]) if lines else None
+        result = json.loads(lines[-1]) if lines else None
+        return result if isinstance(result, dict) else None
     except json.JSONDecodeError:
         return None
 
@@ -89,13 +92,19 @@ for sid in [s for s in sessions.split(",") if s]:
     d = omo("state", sid, timeout=25)
     if d and not busy(d.get("state")):
         r = omo("prompt", sid, note + msg, timeout=90)
-        if r and r.get("disposition") == "started":
-            print(f"RPC {sid}")
-            raise SystemExit
+        route = "RPC" if r and r.get("disposition") == "started" else "RPC_UNCERTAIN"
+        print(f"{route} {sid}")
+        raise SystemExit
 print(f"PANE {pane['pane_id']}" if pane else "NONE")
 PY
 )
 case "$route" in
+  "RPC_UNCERTAIN "*)
+    sid=${route#RPC_UNCERTAIN }
+    printf '%s REPORT status=%s via=rpc:%s send=UNCERTAIN\n%s\n' "$(date -Is)" "$status" "$sid" "$msg" >> "$log"
+    echo "superdori-report: RPC delivery to $sid is uncertain; the report is kept in $log" >&2
+    exit 4
+    ;;
   "RPC "*)
     sid=${route#RPC }
     printf '%s REPORT status=%s via=rpc:%s send=STARTED\n' "$(date -Is)" "$status" "$sid" >> "$log"

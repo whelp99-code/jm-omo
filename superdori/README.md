@@ -18,6 +18,8 @@
 superdori/install.sh    # 하네스 8a505f5, bun 1.4.5, 프롬프트, ~/.local/bin 링크, superdori-ensure.timer 활성화
 ```
 
+Slack 리스너는 오모냥의 Slack 봇 자격 증명과 `~/.config/omonyang/slack-app-token`을 사용한다. 기존 `~/.superagent/slack-token` 파일이 있으면 그 봇 토큰을 우선 사용한다.
+
 가동은 `superdori-ensure.timer`가 맡는다(부팅 90초 뒤, 그 뒤 5분마다). `superdori-ensure`는 다음 중 하나를 한 줄로 남긴다.
 
 | 출력 | 뜻 |
@@ -40,6 +42,8 @@ superdori/install.sh    # 하네스 8a505f5, bun 1.4.5, 프롬프트, ~/.local/b
 5. 오모냥: 사장님께 원래 스레드로 전달
 
 기록: `~/.superagent/handoffs/<id>.md`(요청서), `<id>.log`(전달·보고 이력)
+
+RPC 전송 결과가 불확실하면 보고문과 대상 세션을 로그에 남기고 exit 4로 종료한다. 다른 세션이나 pane으로 자동 재전송하지 않는다.
 
 리드 규칙(`prompts/lead-omonyang.md`): 레인은 동시에 2개까지, progress 보고는 막혔거나 30분 동안 보고가 없을 때만, done은 위임마다 한 번이고 그 뒤로는 보내지 않는다.
 

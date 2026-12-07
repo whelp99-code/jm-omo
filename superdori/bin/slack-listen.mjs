@@ -2,7 +2,8 @@
 // SuperDori Slack socket. Same app token as the old Omonyang listener. Mentions go to the lead, not the Omonyang inbox.
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { loadFleetConfig } from "../../fleet/config.mjs";
 
 const HOME = process.env.HOME ?? "/home/jm";
 const STATE = process.env.SUPERDORI_SLACK_STATE || process.env.DORI_HOME || join(HOME, ".superagent");
@@ -39,10 +40,9 @@ const saveThreads = (threads) => {
 };
 
 const body = (e) => {
-  const text = (e.text || "").replace(/\s+/g, " ").slice(0, 1200);
   return [
     `[SLACK ${e.channel}:${e.ts} thread=${e.thread_ts || "-"} user=${e.user || "-"}]`,
-    text || "(no text)",
+    e.text || "(no text)",
     "결재, 송금, 세무 전송, 외부 메일은 하지 않는다.",
   ].join("\n");
 };
@@ -110,11 +110,18 @@ const once = async () => {
 
 const listen = async () => {
   const threads = loadThreads();
-  const { SlackBotClient, SlackBotListener } = await import(
-    "/home/jm/.nvm/versions/node/v24.19.0/lib/node_modules/agent-messenger/dist/src/platforms/slackbot/index.js"
-  );
-  const token = readFileSync(join(STATE, "slack-token"), "utf8").trim();
+  const sdk = new URL("./index.js", pathToFileURL(loadFleetConfig().agentMessengerCredentialPath));
+  const { SlackBotClient, SlackBotCredentialManager, SlackBotListener } = await import(fileURLToPath(sdk));
+  const tokenFile = join(STATE, "slack-token");
+  let token;
+  try {
+    token = readFileSync(tokenFile, "utf8").trim();
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    token = (await new SlackBotCredentialManager().getCredentials())?.token?.trim();
+  }
   const appToken = readFileSync(join(HOME, ".config/omonyang/slack-app-token"), "utf8").trim();
+  if (!token || !appToken) throw new Error("SLACK_NO_TOKEN");
   const client = await new SlackBotClient().login({ token });
   const listener = new SlackBotListener(client, { appToken });
   listener.on("connected", () => console.log("SLACK_UP superdori socket"));
@@ -136,5 +143,13 @@ const listen = async () => {
 
 if (import.meta.main) {
   if (process.argv.includes("--once")) await once();
-  else await listen();
+  else {
+    try {
+      await listen();
+    } catch (error) {
+      const code = error?.message === "SLACK_NO_TOKEN" ? "missing_token" : "startup_failed";
+      console.error(`SLACK_ERROR ${code}`);
+      process.exitCode = 1;
+    }
+  }
 }

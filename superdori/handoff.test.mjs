@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -95,7 +95,8 @@ test("Slack handoffs support reporting and quarantine uncertain sends across pro
   const home = mkdtempSync(join(tmpdir(), "sd-"));
   const { env, log } = fakeBin(home, "w9:p1", "1");
   const inbox = join(env.DORI_HOME, "slack-inbox");
-  const event = { channel: "D123", ts: "1.2", thread_ts: "1.1", text: "Slack request" };
+  const requestText = "Slack request\n```\n  indented code\n```\n" + "x".repeat(1200) + "\nfinal requirement";
+  const event = { channel: "D123", ts: "1.2", thread_ts: "1.1", text: requestText };
   const listen = (event, overrides = {}) =>
     run(process.execPath, [slack, "--once"], { ...env, ...overrides }, JSON.stringify(event));
 
@@ -112,8 +113,40 @@ test("Slack handoffs support reporting and quarantine uncertain sends across pro
   const [, id, request] = readFileSync(log, "utf8").slice(attempted.length)
     .match(/\[OMONYANG-HANDOFF (oh-[^\]]+)\][^\n]*\nRequest file: ([^\n]+)/);
   expect(readFileSync(request, "utf8")).toContain("- thread: D123:1.1");
-  expect(readFileSync(request, "utf8")).toContain("Slack request");
+  expect(readFileSync(request, "utf8")).toContain(requestText);
   expect(run(report, [id, "--status", "question", "--text", "확인"], env).exitCode).toBe(0);
+});
+
+test("Slack starts with the shared bot credentials when its token file is absent", () => {
+  const home = mkdtempSync(join(tmpdir(), "sd-"));
+  const configDir = join(home, ".config/omonyang");
+  mkdirSync(configDir, { recursive: true });
+  writeFileSync(join(configDir, "slack-app-token"), "test-app-token\n");
+  writeFileSync(join(home, "index.js"), `
+export class SlackBotCredentialManager {
+  getCredentials() { return { token: "test-bot-token" }; }
+}
+export class SlackBotClient {
+  login({ token }) {
+    if (token !== "test-bot-token") throw new Error("wrong bot token");
+    return this;
+  }
+}
+export class SlackBotListener {
+  constructor(client, { appToken }) {
+    if (appToken !== "test-app-token") throw new Error("wrong app token");
+  }
+  on() {}
+  start() { process.exit(0); }
+}
+`);
+  const result = run(process.execPath, [slack], {
+    ...process.env,
+    HOME: home,
+    SUPERDORI_SLACK_STATE: join(home, ".superagent"),
+    FLEET_AGENT_MESSENGER_CREDENTIAL_PATH: join(home, "credential-manager.js"),
+  });
+  expect(result.exitCode).toBe(0);
 });
 
 describe("superdori report guards", () => {
@@ -129,6 +162,39 @@ describe("superdori report guards", () => {
     const result = run(report, ["oh-missing", "--status", "done", "--text", "끝"], env);
     expect(result.exitCode).toBe(2);
     expect(result.stderr.toString()).toContain("unknown handoff");
+  });
+
+  test("keeps an uncertain RPC report without prompting another session or queuing to the pane", () => {
+    const home = mkdtempSync(join(tmpdir(), "sd-"));
+    const { env, log } = fakeBin(home, "w9:p1", "0");
+    const id = delivered(home, env);
+    const bunDir = join(home, ".bun/bin");
+    mkdirSync(bunDir, { recursive: true });
+    writeFileSync(join(bunDir, "bun"), `#!/bin/sh
+if [ "$4" = state ]; then
+  printf '%s\\n' '{"state":{"lifecycle":{"state":"done"}}}'
+else
+  printf '\\nprompt %s\\n' "$5" >> "$FAKE_LOG"
+  printf '%s\\n' 'malformed response'
+fi
+`, { mode: 0o755 });
+    writeFileSync(join(home, "bin/herdr"), `#!/bin/sh
+if [ "$1" = workspace ]; then
+  printf '%s\\n' '{"result":{"workspaces":[{"workspace_id":"w9","label":"오모냥"}]}}'
+else
+  printf '%s\\n' '{"result":{"panes":[{"workspace_id":"w9","pane_id":"w9:p9"}]}}'
+fi
+`);
+    const result = run(report, [id, "--status", "done", "--text", "끝"], {
+      ...env,
+      SUPERDORI_OMONYANG_RPC_SESSIONS: "first,second",
+    });
+    expect(result.exitCode).toBe(4);
+    expect(readFileSync(log, "utf8").match(/^prompt .*$/gm)).toEqual(["prompt first"]);
+    expect(readFileSync(log, "utf8")).not.toContain("send herdr:");
+    const reportLog = readFileSync(join(env.DORI_HOME, "handoffs", `${id}.log`), "utf8");
+    expect(reportLog).toContain("via=rpc:first send=UNCERTAIN");
+    expect(reportLog).toContain(`[슈퍼도리 보고 ${id}]`);
   });
 
   test("rejects a status outside the report set", () => {
