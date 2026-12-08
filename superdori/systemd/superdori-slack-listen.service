@@ -5,9 +5,9 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=/home/jm/jm-omo/superdori
-Environment=HOME=/home/jm
-ExecStart=/home/jm/.bun/bin/bun /home/jm/jm-omo/superdori/bin/slack-listen.mjs
+WorkingDirectory=@SUPERDORI_DIR@
+Environment=HOME=%h
+ExecStart=%h/.bun/bin/bun @SUPERDORI_DIR@/bin/slack-listen.mjs
 Restart=always
 RestartSec=2
 TimeoutStopSec=20

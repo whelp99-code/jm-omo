@@ -20,10 +20,13 @@ for b in superdori superdori-handoff superdori-report superdori-ensure; do
   chmod +x "$HERE/bin/$b"
   ln -sfn "$HERE/bin/$b" "$HOME/.local/bin/$b"
 done
+chmod +x "$HERE/bin/slack-listen.mjs"
 mkdir -p "$HOME/.config/systemd/user"
-for u in superdori-ensure.service superdori-ensure.timer superdori-slack-listen.service; do
+for u in superdori-ensure.service superdori-ensure.timer; do
   ln -sfn "$HERE/systemd/$u" "$HOME/.config/systemd/user/$u"
 done
+rm -f "$HOME/.config/systemd/user/superdori-slack-listen.service"
+sed "s|@SUPERDORI_DIR@|$HERE|g" "$HERE/systemd/superdori-slack-listen.service" > "$HOME/.config/systemd/user/superdori-slack-listen.service"
 systemctl --user daemon-reload
 systemctl --user enable --now superdori-ensure.timer >/dev/null
 systemctl --user enable --now superdori-slack-listen.service >/dev/null

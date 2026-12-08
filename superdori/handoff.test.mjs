@@ -117,6 +117,25 @@ test("Slack handoffs support reporting and quarantine uncertain sends across pro
   expect(readFileSync(request, "utf8")).toContain(requestText);
   expect(readFileSync(request, "utf8")).toContain(`Saved event payload: ${join(inbox, "D123-1.4.json.sent")}`);
   expect(run(report, [id, "--status", "question", "--text", "확인"], env).exitCode).toBe(0);
+
+  const beforeAnswer = readFileSync(log, "utf8").length;
+  expect(listen({ channel: "D123", ts: "1.4b", thread_ts: "1.1", user: "UOWNER", text: "1번으로 진행" }).stdout.toString()).toContain("DELIVERED");
+  const answerSent = readFileSync(log, "utf8").slice(beforeAnswer);
+  expect(answerSent).toContain(`[OMONYANG-ANSWER ${id}]`);
+  expect(answerSent).not.toContain("[OMONYANG-HANDOFF ");
+  const [, answerFile] = answerSent.match(/Answer file: ([^\n]+)/);
+  expect(readFileSync(answerFile, "utf8")).toContain("1번으로 진행");
+
+  expect(run(handoff, ["--answer", "oh-missing"], env, "답변\n").exitCode).toBe(2);
+});
+
+test("installer renders slack listener service paths from the checkout directory", () => {
+  const unit = readFileSync(join(root, "systemd/superdori-slack-listen.service"), "utf8");
+  const installer = readFileSync(join(root, "install.sh"), "utf8");
+  expect(unit).toContain("WorkingDirectory=@SUPERDORI_DIR@");
+  expect(unit).toContain("ExecStart=%h/.bun/bin/bun @SUPERDORI_DIR@/bin/slack-listen.mjs");
+  expect(unit).not.toContain("/home/jm/jm-omo");
+  expect(installer).toContain("s|@SUPERDORI_DIR@|$HERE|g");
 });
 
 test("Slack handoffs preserve attachment references and saved event path", () => {
@@ -148,7 +167,7 @@ test("Slack listener avoids acking unpersisted failures and acks post-persistenc
   try {
     process.env.SUPERDORI_SLACK_STATE = blocker;
     let preAck = 0;
-    await receive({ event: { channel: "D123", ts: "2.1", text: "요청" }, ack: async () => { preAck += 1; } }, new Set());
+    await receive({ event: { channel: "D123", ts: "2.1", text: "요청" }, ack: async () => { preAck += 1; } }, new Map());
     expect(preAck).toBe(0);
 
     const state = join(home, "state");
@@ -156,7 +175,7 @@ test("Slack listener avoids acking unpersisted failures and acks post-persistenc
     mkdirSync(join(state, "slack-threads.json"));
     process.env.SUPERDORI_SLACK_STATE = state;
     let postAck = 0;
-    await receive({ event: { channel: "D123", ts: "2.2", text: "요청" }, ack: async () => { postAck += 1; } }, new Set());
+    await receive({ event: { channel: "D123", ts: "2.2", text: "요청" }, ack: async () => { postAck += 1; } }, new Map());
     expect(postAck).toBe(1);
     expect(readFileSync(join(state, "slack-inbox", "D123-2.2.json.attempted"), "utf8")).toContain('"2.2"');
   } finally {

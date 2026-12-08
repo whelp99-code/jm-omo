@@ -30,14 +30,31 @@ export const admit = (e, threads) => {
 
 const loadThreads = () => {
   const path = threadsFile();
-  if (!existsSync(path)) return new Set();
+  if (!existsSync(path)) return new Map();
   const raw = JSON.parse(readFileSync(path, "utf8"));
-  return new Set(Array.isArray(raw) ? raw.filter((x) => typeof x === "string") : []);
+  if (Array.isArray(raw)) return new Map(raw.filter((x) => typeof x === "string").map((x) => [x, null]));
+  if (raw && typeof raw === "object") {
+    return new Map(
+      Object.entries(raw).filter(([k, v]) => typeof k === "string" && (typeof v === "string" || v === null)),
+    );
+  }
+  return new Map();
 };
 
 const saveThreads = (threads) => {
-  const list = [...threads].slice(-400);
-  writeFileSync(threadsFile(), JSON.stringify(list), { mode: 0o600 });
+  const entries = [...threads.entries()].slice(-400);
+  writeFileSync(threadsFile(), JSON.stringify(Object.fromEntries(entries)), { mode: 0o600 });
+};
+
+const activeHandoffId = (e, threads) => {
+  if (!e.thread_ts) return null;
+  const id = threads.get(threadKey(e));
+  if (!id || !/^[A-Za-z0-9._-]+$/.test(id)) return null;
+  const dir = join(stateDir(), "handoffs");
+  if (!existsSync(join(dir, `${id}.md`))) return null;
+  const log = join(dir, `${id}.log`);
+  if (existsSync(log) && readFileSync(log, "utf8").includes(`[슈퍼도리 보고 ${id}] 상태: done`)) return null;
+  return id;
 };
 
 const formatAttachments = (files) => {
@@ -66,10 +83,13 @@ const body = (e, eventPaths = {}) => {
   ].join("\n");
 };
 
-const handoff = async (e, eventPaths = {}) => {
-  const child = Bun.spawn([HANDOFF, "--title", `Slack ${keyOf(e)}`, "--thread", `${e.channel}:${e.thread_ts || e.ts}`], {
+const handoff = async (e, eventPaths = {}, answerId = null) => {
+  const args = answerId
+    ? ["--answer", answerId, "--title", `Slack ${keyOf(e)}`, "--thread", `${e.channel}:${e.thread_ts || e.ts}`]
+    : ["--title", `Slack ${keyOf(e)}`, "--thread", `${e.channel}:${e.thread_ts || e.ts}`];
+  const child = Bun.spawn([HANDOFF, ...args], {
     stdin: Buffer.from(body(e, eventPaths)),
-    stdout: "ignore",
+    stdout: "pipe",
     stderr: "ignore",
     env: {
       ...process.env,
@@ -77,7 +97,9 @@ const handoff = async (e, eventPaths = {}) => {
       SUPERDORI_BIN: process.env.SUPERDORI_SEND || process.env.SUPERDORI_BIN || join(HOME, ".local/bin/superdori"),
     },
   });
-  return child.exited;
+  const [code, out] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+  const handoffMatch = out.match(/^HANDOFF\s+(\S+)/m);
+  return { code, handoffId: handoffMatch ? handoffMatch[1] : null };
 };
 
 export const deliver = async (e, threads) => {
@@ -101,13 +123,18 @@ export const deliver = async (e, threads) => {
       unlinkSync(attempted);
       return "DUP";
     }
-    const thread = e.thread_ts || e.ts;
-    threads.add(`${e.channel}:${thread}`);
+    const tKey = `${e.channel}:${e.thread_ts || e.ts}`;
+    const existingId = activeHandoffId(e, threads);
+    if (!threads.has(tKey)) threads.set(tKey, null);
     saveThreads(threads);
-    const code = await handoff(e, { sent, attempted });
+    const { code, handoffId } = await handoff(e, { sent, attempted }, existingId);
     if (code !== 0) {
       console.log(`SEND_FAIL ${keyOf(e)} rc=${code}`);
       return "SEND_FAIL";
+    }
+    if (handoffId) {
+      threads.set(tKey, handoffId);
+      saveThreads(threads);
     }
     renameSync(attempted, sent);
     console.log(`DELIVERED ${keyOf(e)}`);
