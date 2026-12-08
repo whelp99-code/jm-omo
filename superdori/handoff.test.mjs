@@ -127,6 +127,13 @@ test("Slack handoffs support reporting and quarantine uncertain sends across pro
   expect(readFileSync(answerFile, "utf8")).toContain("1번으로 진행");
 
   expect(run(handoff, ["--answer", "oh-missing"], env, "답변\n").exitCode).toBe(2);
+
+  expect(run(report, [id, "--status", "done", "--text", "완료"], env).exitCode).toBe(0);
+  const afterDone = readFileSync(log, "utf8").length;
+  expect(listen({ channel: "D123", ts: "1.4c", thread_ts: "1.1", user: "UOWNER", text: "후속 작업" }).stdout.toString()).toContain("DELIVERED");
+  const followupSent = readFileSync(log, "utf8").slice(afterDone);
+  expect(followupSent).toContain("[OMONYANG-HANDOFF ");
+  expect(followupSent).not.toContain(`[OMONYANG-ANSWER ${id}]`);
 });
 
 test("installer renders slack listener service paths from the checkout directory", () => {

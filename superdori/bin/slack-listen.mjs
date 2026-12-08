@@ -53,7 +53,12 @@ const activeHandoffId = (e, threads) => {
   const dir = join(stateDir(), "handoffs");
   if (!existsSync(join(dir, `${id}.md`))) return null;
   const log = join(dir, `${id}.log`);
-  if (existsSync(log) && readFileSync(log, "utf8").includes(`[슈퍼도리 보고 ${id}] 상태: done`)) return null;
+  if (existsSync(log)) {
+    const completed = readFileSync(log, "utf8").split(/\r?\n/);
+    if (completed.some((line) => /\bREPORT status=done\b/.test(line) && (/\bsend=STARTED\b/.test(line) || /\bsend_rc=0\b/.test(line)))) {
+      return null;
+    }
+  }
   return id;
 };
 
