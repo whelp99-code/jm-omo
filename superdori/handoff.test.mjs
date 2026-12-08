@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { receive } from "./bin/slack-listen.mjs";
 
 const root = import.meta.dir;
 const handoff = join(root, "bin/superdori-handoff");
@@ -114,7 +115,54 @@ test("Slack handoffs support reporting and quarantine uncertain sends across pro
     .match(/\[OMONYANG-HANDOFF (oh-[^\]]+)\][^\n]*\nRequest file: ([^\n]+)/);
   expect(readFileSync(request, "utf8")).toContain("- thread: D123:1.1");
   expect(readFileSync(request, "utf8")).toContain(requestText);
+  expect(readFileSync(request, "utf8")).toContain(`Saved event payload: ${join(inbox, "D123-1.4.json.sent")}`);
   expect(run(report, [id, "--status", "question", "--text", "확인"], env).exitCode).toBe(0);
+});
+
+test("Slack handoffs preserve attachment references and saved event path", () => {
+  const home = mkdtempSync(join(tmpdir(), "sd-"));
+  const { env, log } = fakeBin(home, "w9:p1", "1");
+  const inbox = join(env.DORI_HOME, "slack-inbox");
+  const event = {
+    channel: "D123",
+    ts: "1.5",
+    thread_ts: "1.5",
+    text: "첨부 사양서 검토 부탁",
+    files: [{ name: "spec.pdf", mimetype: "application/pdf", size: 4096, url_private_download: "https://files.slack.com/spec.pdf" }],
+  };
+  const out = run(process.execPath, [slack, "--once"], env, JSON.stringify(event)).stdout.toString();
+  expect(out).toContain("DELIVERED");
+  const [, , request] = readFileSync(log, "utf8").match(/\[OMONYANG-HANDOFF (oh-[^\]]+)\][^\n]*\nRequest file: ([^\n]+)/);
+  const body = readFileSync(request, "utf8");
+  expect(body).toContain("spec.pdf");
+  expect(body).toContain("application/pdf");
+  expect(body).toContain("https://files.slack.com/spec.pdf");
+  expect(body).toContain(`Saved event payload: ${join(inbox, "D123-1.5.json.sent")}`);
+});
+
+test("Slack listener avoids acking unpersisted failures and acks post-persistence failures", async () => {
+  const home = mkdtempSync(join(tmpdir(), "sd-"));
+  const blocker = join(home, "not-a-dir");
+  writeFileSync(blocker, "file");
+  const prev = process.env.SUPERDORI_SLACK_STATE;
+  try {
+    process.env.SUPERDORI_SLACK_STATE = blocker;
+    let preAck = 0;
+    await receive({ event: { channel: "D123", ts: "2.1", text: "요청" }, ack: async () => { preAck += 1; } }, new Set());
+    expect(preAck).toBe(0);
+
+    const state = join(home, "state");
+    mkdirSync(state, { recursive: true });
+    mkdirSync(join(state, "slack-threads.json"));
+    process.env.SUPERDORI_SLACK_STATE = state;
+    let postAck = 0;
+    await receive({ event: { channel: "D123", ts: "2.2", text: "요청" }, ack: async () => { postAck += 1; } }, new Set());
+    expect(postAck).toBe(1);
+    expect(readFileSync(join(state, "slack-inbox", "D123-2.2.json.attempted"), "utf8")).toContain('"2.2"');
+  } finally {
+    if (prev === undefined) delete process.env.SUPERDORI_SLACK_STATE;
+    else process.env.SUPERDORI_SLACK_STATE = prev;
+  }
 });
 
 test("Slack starts with the shared bot credentials when its token file is absent", () => {

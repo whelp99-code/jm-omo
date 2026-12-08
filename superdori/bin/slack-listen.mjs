@@ -6,9 +6,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadFleetConfig } from "../../fleet/config.mjs";
 
 const HOME = process.env.HOME ?? "/home/jm";
-const STATE = process.env.SUPERDORI_SLACK_STATE || process.env.DORI_HOME || join(HOME, ".superagent");
-const INBOX = join(STATE, "slack-inbox");
-const THREADS = join(STATE, "slack-threads.json");
+const stateDir = () => process.env.SUPERDORI_SLACK_STATE || process.env.DORI_HOME || join(HOME, ".superagent");
+const inboxDir = () => join(stateDir(), "slack-inbox");
+const threadsFile = () => join(stateDir(), "slack-threads.json");
 const SELF_USER = "U0C4SUMDD98";
 const SELF_BOT = "B0C5MDKH4AU";
 const HANDOFF = fileURLToPath(new URL("./superdori-handoff", import.meta.url));
@@ -29,32 +29,51 @@ export const admit = (e, threads) => {
 };
 
 const loadThreads = () => {
-  if (!existsSync(THREADS)) return new Set();
-  const raw = JSON.parse(readFileSync(THREADS, "utf8"));
+  const path = threadsFile();
+  if (!existsSync(path)) return new Set();
+  const raw = JSON.parse(readFileSync(path, "utf8"));
   return new Set(Array.isArray(raw) ? raw.filter((x) => typeof x === "string") : []);
 };
 
 const saveThreads = (threads) => {
   const list = [...threads].slice(-400);
-  writeFileSync(THREADS, JSON.stringify(list), { mode: 0o600 });
+  writeFileSync(threadsFile(), JSON.stringify(list), { mode: 0o600 });
 };
 
-const body = (e) => {
+const formatAttachments = (files) => {
+  if (!Array.isArray(files) || files.length === 0) return [];
+  const lines = ["Attachments:"];
+  for (const file of files) {
+    if (!file || typeof file !== "object") continue;
+    const label = file.name || file.title || file.id || "attachment";
+    const meta = [file.mimetype || file.filetype, typeof file.size === "number" ? `${file.size}B` : ""]
+      .filter(Boolean)
+      .join(", ");
+    const ref = file.url_private_download || file.url_private || file.permalink || file.id || "";
+    lines.push(`- ${label}${meta ? ` (${meta})` : ""}${ref ? `: ${ref}` : ""}`);
+  }
+  return lines.length > 1 ? lines : [];
+};
+
+const body = (e, eventPaths = {}) => {
+  const attachments = formatAttachments(e.files);
   return [
     `[SLACK ${e.channel}:${e.ts} thread=${e.thread_ts || "-"} user=${e.user || "-"}]`,
     e.text || "(no text)",
+    ...attachments,
+    ...(eventPaths.sent ? [`Saved event payload: ${eventPaths.sent}`] : []),
     "결재, 송금, 세무 전송, 외부 메일은 하지 않는다.",
   ].join("\n");
 };
 
-const handoff = async (e) => {
+const handoff = async (e, eventPaths = {}) => {
   const child = Bun.spawn([HANDOFF, "--title", `Slack ${keyOf(e)}`, "--thread", `${e.channel}:${e.thread_ts || e.ts}`], {
-    stdin: Buffer.from(body(e)),
+    stdin: Buffer.from(body(e, eventPaths)),
     stdout: "ignore",
     stderr: "ignore",
     env: {
       ...process.env,
-      DORI_HOME: STATE,
+      DORI_HOME: stateDir(),
       SUPERDORI_BIN: process.env.SUPERDORI_SEND || process.env.SUPERDORI_BIN || join(HOME, ".local/bin/superdori"),
     },
   });
@@ -63,8 +82,9 @@ const handoff = async (e) => {
 
 export const deliver = async (e, threads) => {
   if (!admit(e, threads)) return "DROP";
-  mkdirSync(INBOX, { recursive: true });
-  const file = join(INBOX, `${e.channel}-${e.ts}.json`);
+  const inbox = inboxDir();
+  mkdirSync(inbox, { recursive: true });
+  const file = join(inbox, `${e.channel}-${e.ts}.json`);
   const sent = `${file}.sent`;
   const attempted = `${file}.attempted`;
   // Legacy .json files also represent potentially attempted deliveries.
@@ -75,22 +95,42 @@ export const deliver = async (e, threads) => {
     if (error.code === "EEXIST") return "DUP";
     throw error;
   }
-  // The prior attempt may have completed after our first check.
-  if (existsSync(sent)) {
-    unlinkSync(attempted);
-    return "DUP";
+  try {
+    // The prior attempt may have completed after our first check.
+    if (existsSync(sent)) {
+      unlinkSync(attempted);
+      return "DUP";
+    }
+    const thread = e.thread_ts || e.ts;
+    threads.add(`${e.channel}:${thread}`);
+    saveThreads(threads);
+    const code = await handoff(e, { sent, attempted });
+    if (code !== 0) {
+      console.log(`SEND_FAIL ${keyOf(e)} rc=${code}`);
+      return "SEND_FAIL";
+    }
+    renameSync(attempted, sent);
+    console.log(`DELIVERED ${keyOf(e)}`);
+    return "DELIVERED";
+  } catch (error) {
+    if (error && typeof error === "object") error.persisted = true;
+    throw error;
   }
-  const thread = e.thread_ts || e.ts;
-  threads.add(`${e.channel}:${thread}`);
-  saveThreads(threads);
-  const code = await handoff(e);
-  if (code !== 0) {
-    console.log(`SEND_FAIL ${keyOf(e)} rc=${code}`);
-    return "SEND_FAIL";
+};
+
+export const receive = async (args, threads, deliverFn = deliver) => {
+  try {
+    await deliverFn(args.event, threads);
+  } catch (error) {
+    console.log(`SLACK_DELIVER_ERROR ${error instanceof Error ? error.message : "unknown"}`);
+    if (error && typeof error === "object" && error.persisted) {
+      await args.ack().catch(() => {});
+    }
+    return;
   }
-  renameSync(attempted, sent);
-  console.log(`DELIVERED ${keyOf(e)}`);
-  return "DELIVERED";
+  await args.ack().catch((error) => {
+    console.log(`SLACK_ACK_ERROR ${error instanceof Error ? error.message : "unknown"}`);
+  });
 };
 
 const once = async () => {
@@ -112,7 +152,7 @@ const listen = async () => {
   const threads = loadThreads();
   const sdk = new URL("./index.js", pathToFileURL(loadFleetConfig().agentMessengerCredentialPath));
   const { SlackBotClient, SlackBotCredentialManager, SlackBotListener } = await import(fileURLToPath(sdk));
-  const tokenFile = join(STATE, "slack-token");
+  const tokenFile = join(stateDir(), "slack-token");
   let token;
   try {
     token = readFileSync(tokenFile, "utf8").trim();
@@ -126,17 +166,9 @@ const listen = async () => {
   const listener = new SlackBotListener(client, { appToken });
   listener.on("connected", () => console.log("SLACK_UP superdori socket"));
   listener.on("error", () => console.log("SLACK_ERROR transport_error"));
-  const receive = async (args) => {
-    try {
-      await deliver(args.event, threads);
-      await args.ack();
-    } catch (error) {
-      console.log(`SLACK_DELIVER_ERROR ${error instanceof Error ? error.message : "unknown"}`);
-      await args.ack().catch(() => {});
-    }
-  };
-  listener.on("message", receive);
-  listener.on("app_mention", receive);
+  const handle = (args) => receive(args, threads);
+  listener.on("message", handle);
+  listener.on("app_mention", handle);
   await listener.start();
   await new Promise(() => {});
 };
