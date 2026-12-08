@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { receive } from "./bin/slack-listen.mjs";
+import { deliver, receive } from "./bin/slack-listen.mjs";
 
 const root = import.meta.dir;
 const handoff = join(root, "bin/superdori-handoff");
@@ -134,6 +134,47 @@ test("Slack handoffs support reporting and quarantine uncertain sends across pro
   const followupSent = readFileSync(log, "utf8").slice(afterDone);
   expect(followupSent).toContain("[OMONYANG-HANDOFF ");
   expect(followupSent).not.toContain(`[OMONYANG-ANSWER ${id}]`);
+});
+
+test("Slack handoffs serialize concurrent deliveries on the same thread", async () => {
+  const home = mkdtempSync(join(tmpdir(), "sd-"));
+  const { env, log } = fakeBin(home, "w9:p1", "1");
+  writeFileSync(
+    env.SUPERDORI_BIN,
+    `#!/bin/sh
+printf '%s\\n' "$*" >> "$FAKE_LOG"
+if [ "$1" = status ]; then printf 'lead=%s\\n' "$FAKE_LEAD"; exit 0; fi
+if [ "$1" = send ]; then sleep 0.15; cat >> "$FAKE_LOG"; printf 'QUEUED\\n'; exit 0; fi
+echo unexpected >&2; exit 9
+`,
+  );
+  chmodSync(env.SUPERDORI_BIN, 0o755);
+  const prevEnv = {
+    SUPERDORI_SLACK_STATE: process.env.SUPERDORI_SLACK_STATE,
+    SUPERDORI_SEND: process.env.SUPERDORI_SEND,
+    FAKE_LOG: process.env.FAKE_LOG,
+    FAKE_LEAD: process.env.FAKE_LEAD,
+  };
+  try {
+    process.env.SUPERDORI_SLACK_STATE = env.DORI_HOME;
+    process.env.SUPERDORI_SEND = env.SUPERDORI_BIN;
+    process.env.FAKE_LOG = env.FAKE_LOG;
+    process.env.FAKE_LEAD = env.FAKE_LEAD;
+    const threads = new Map();
+    const first = { channel: "C123", ts: "3.1", user: "UOWNER", text: "<@U0C4SUMDD98> 첫 요청" };
+    const reply = { channel: "C123", ts: "3.2", thread_ts: "3.1", user: "UOWNER", text: "추가 제약사항" };
+    const results = await Promise.all([deliver(first, threads), deliver(reply, threads)]);
+    expect(results).toEqual(["DELIVERED", "DELIVERED"]);
+    const sentLog = readFileSync(log, "utf8");
+    const handoffIds = [...sentLog.matchAll(/\[OMONYANG-HANDOFF (oh-[^\]]+)\]/g)].map((m) => m[1]);
+    expect(handoffIds).toHaveLength(1);
+    expect(sentLog).toContain(`[OMONYANG-ANSWER ${handoffIds[0]}]`);
+  } finally {
+    for (const [key, val] of Object.entries(prevEnv)) {
+      if (val === undefined) delete process.env[key];
+      else process.env[key] = val;
+    }
+  }
 });
 
 test("installer renders slack listener service paths from the checkout directory", () => {

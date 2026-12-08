@@ -107,7 +107,19 @@ const handoff = async (e, eventPaths = {}, answerId = null) => {
   return { code, handoffId: handoffMatch ? handoffMatch[1] : null };
 };
 
-export const deliver = async (e, threads) => {
+const threadQueues = new Map();
+
+const serializeThread = (key, task) => {
+  const prev = threadQueues.get(key) ?? Promise.resolve();
+  const current = prev.then(task, task);
+  const tail = current.catch(() => {});
+  threadQueues.set(key, tail);
+  return current.finally(() => {
+    if (threadQueues.get(key) === tail) threadQueues.delete(key);
+  });
+};
+
+const deliverInThread = async (e, threads) => {
   if (!admit(e, threads)) return "DROP";
   const inbox = inboxDir();
   mkdirSync(inbox, { recursive: true });
@@ -148,6 +160,11 @@ export const deliver = async (e, threads) => {
     if (error && typeof error === "object") error.persisted = true;
     throw error;
   }
+};
+
+export const deliver = async (e, threads) => {
+  if (!e || typeof e !== "object" || !e.channel || !e.ts) return "DROP";
+  return serializeThread(`${e.channel}:${e.thread_ts || e.ts}`, () => deliverInThread(e, threads));
 };
 
 export const receive = async (args, threads, deliverFn = deliver) => {
