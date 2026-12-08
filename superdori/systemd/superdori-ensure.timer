@@ -1,0 +1,11 @@
+[Unit]
+Description=Check SuperDori after boot and every 5 minutes
+
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=300
+AccuracySec=10s
+Unit=superdori-ensure.service
+
+[Install]
+WantedBy=timers.target

@@ -18,6 +18,7 @@ jm-omo/
 ├── scripts/     # omonyang-recovery.py only
 ├── ops/         # in-tree fp5-status.py is not what live stall watch calls
 ├── bin/         # herdr handoff, launch, secret-drop.ts
+├── superdori/   # Omonyang handoff, lane prompt, report back; not the Dori home
 ├── templates/   # common-rules.md, TASK-example-migrate.txt
 ├── plans/       # dated 2026-10 notes, not current code policy
 └── docs/        # session-home-AGENTS.md only
@@ -34,6 +35,7 @@ Child files: `fleet/AGENTS.md` (score 10), `runtime/AGENTS.md` (score 9). Do not
 | Libraries | `runtime/slack-listen.mjs`, `inbox.mjs`, `hourly.mjs`, `usage-watch.mjs`, `development-report.mjs` | |
 | Usage policy flag | `runtime/usage-policy.mjs` | `SELF_POLICY_ENABLED` is the constant `false`. README says it stays disabled. |
 | Secrets | `bin/secret-drop.ts` | Do not log secret values. |
+| SuperDori handoff and report | `superdori/` | Home `~/.superagent`, work dir `~/superagent-work`. Do not install or restart it from a test. |
 | Shared memory | `/home/jm/.local/lib/dori-guard/bot-memory.py` | See Memory below. |
 
 ## CODE MAP
@@ -71,6 +73,7 @@ Env overrides: `FLEET_CAT_<ID>_PANE`, `FLEET_SLACK_REVIEW_CHANNEL`, `FLEET_CURSO
 ```bash
 bun test fleet/fleet.test.mjs
 bun test runtime/*.test.mjs
+bun test superdori/*.test.mjs
 # tools/: sourced by tools/test-*.sh
 bot-memory search "<topic>"
 bot-memory search "<topic>" --t2

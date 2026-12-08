@@ -1,0 +1,10 @@
+[Unit]
+Description=Keep SuperDori (Omonyang's work harness) up in herdr
+After=herdr.service
+Wants=herdr.service
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/flock -n %h/.superagent/ensure.lock %h/.local/bin/superdori-ensure
+TimeoutStartSec=180

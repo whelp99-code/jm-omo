@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# 슈퍼도리(dori-superagent 하네스) 실행기. 경로와 환경은 ../env.sh 한 곳에서 정한다.
+set -euo pipefail
+. "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/../env.sh"
+exec "$SUPERDORI_BUN" "$SUPERDORI_SRC/src/cli.ts" "$@"
