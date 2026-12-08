@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // SuperDori Slack socket. Same app token as the old Omonyang listener. Mentions go to the lead, not the Omonyang inbox.
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadFleetConfig } from "../../fleet/config.mjs";
@@ -41,9 +41,17 @@ const loadThreads = () => {
   return new Map();
 };
 
-const saveThreads = (threads) => {
+const saveThreads = (threads, fsOps = { writeFileSync, renameSync, unlinkSync }) => {
+  const path = threadsFile();
   const entries = [...threads.entries()].slice(-400);
-  writeFileSync(threadsFile(), JSON.stringify(Object.fromEntries(entries)), { mode: 0o600 });
+  const tmp = `${path}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+  try {
+    fsOps.writeFileSync(tmp, JSON.stringify(Object.fromEntries(entries)), { mode: 0o600, flag: "wx" });
+    fsOps.renameSync(tmp, path);
+  } catch (error) {
+    try { fsOps.unlinkSync(tmp); } catch {}
+    throw error;
+  }
 };
 
 const activeHandoffId = (e, threads) => {
@@ -119,7 +127,7 @@ const serializeThread = (key, task) => {
   });
 };
 
-const deliverInThread = async (e, threads) => {
+const deliverInThread = async (e, threads, fsOps = { writeFileSync, linkSync, unlinkSync, renameSync }) => {
   if (!admit(e, threads)) return "DROP";
   const inbox = inboxDir();
   mkdirSync(inbox, { recursive: true });
@@ -127,23 +135,27 @@ const deliverInThread = async (e, threads) => {
   const sent = `${file}.sent`;
   const attempted = `${file}.attempted`;
   // Legacy .json files also represent potentially attempted deliveries.
-  if (existsSync(file) || existsSync(sent)) return "DUP";
+  if (existsSync(file) || existsSync(sent) || existsSync(attempted)) return "DUP";
+  const staged = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
   try {
-    writeFileSync(attempted, JSON.stringify(e), { mode: 0o600, flag: "wx" });
+    fsOps.writeFileSync(staged, JSON.stringify(e), { mode: 0o600, flag: "wx" });
+    fsOps.linkSync(staged, attempted);
   } catch (error) {
     if (error.code === "EEXIST") return "DUP";
     throw error;
+  } finally {
+    try { fsOps.unlinkSync(staged); } catch {}
   }
   try {
     // The prior attempt may have completed after our first check.
     if (existsSync(sent)) {
-      unlinkSync(attempted);
+      fsOps.unlinkSync(attempted);
       return "DUP";
     }
     const tKey = `${e.channel}:${e.thread_ts || e.ts}`;
     const existingId = activeHandoffId(e, threads);
     if (!threads.has(tKey)) threads.set(tKey, null);
-    saveThreads(threads);
+    saveThreads(threads, fsOps);
     const { code, handoffId } = await handoff(e, { sent, attempted }, existingId);
     if (code !== 0) {
       console.log(`SEND_FAIL ${keyOf(e)} rc=${code}`);
@@ -151,9 +163,9 @@ const deliverInThread = async (e, threads) => {
     }
     if (handoffId) {
       threads.set(tKey, handoffId);
-      saveThreads(threads);
+      saveThreads(threads, fsOps);
     }
-    renameSync(attempted, sent);
+    fsOps.renameSync(attempted, sent);
     console.log(`DELIVERED ${keyOf(e)}`);
     return "DELIVERED";
   } catch (error) {
@@ -162,9 +174,9 @@ const deliverInThread = async (e, threads) => {
   }
 };
 
-export const deliver = async (e, threads) => {
+export const deliver = async (e, threads, fsOps) => {
   if (!e || typeof e !== "object" || !e.channel || !e.ts) return "DROP";
-  return serializeThread(`${e.channel}:${e.thread_ts || e.ts}`, () => deliverInThread(e, threads));
+  return serializeThread(`${e.channel}:${e.thread_ts || e.ts}`, () => deliverInThread(e, threads, fsOps));
 };
 
 export const receive = async (args, threads, deliverFn = deliver) => {

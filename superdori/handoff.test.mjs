@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deliver, receive } from "./bin/slack-listen.mjs";
@@ -229,6 +229,75 @@ test("Slack listener avoids acking unpersisted failures and acks post-persistenc
   } finally {
     if (prev === undefined) delete process.env.SUPERDORI_SLACK_STATE;
     else process.env.SUPERDORI_SLACK_STATE = prev;
+  }
+});
+
+test("Slack listener cleans failed initial payload writes and replaces thread registry atomically", async () => {
+  const home = mkdtempSync(join(tmpdir(), "sd-"));
+  const { env } = fakeBin(home, "w9:p1", "1");
+  const inbox = join(env.DORI_HOME, "slack-inbox");
+  const prevEnv = {
+    SUPERDORI_SLACK_STATE: process.env.SUPERDORI_SLACK_STATE,
+    SUPERDORI_SEND: process.env.SUPERDORI_SEND,
+    FAKE_LOG: process.env.FAKE_LOG,
+    FAKE_LEAD: process.env.FAKE_LEAD,
+  };
+  try {
+    process.env.SUPERDORI_SLACK_STATE = env.DORI_HOME;
+    process.env.SUPERDORI_SEND = env.SUPERDORI_BIN;
+    process.env.FAKE_LOG = env.FAKE_LOG;
+    process.env.FAKE_LEAD = env.FAKE_LEAD;
+
+    const event = { channel: "D123", ts: "4.1", user: "UOWNER", text: "요청" };
+    let acked = 0;
+    const partialFs = {
+      writeFileSync(path, data, opts) {
+        writeFileSync(path, String(data).slice(0, 12), opts);
+        throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+      },
+      linkSync,
+      unlinkSync,
+      renameSync,
+    };
+    await receive(
+      { event, ack: async () => { acked += 1; } },
+      new Map(),
+      (ev, threads) => deliver(ev, threads, partialFs),
+    );
+    expect(acked).toBe(0);
+    expect(existsSync(join(inbox, "D123-4.1.json.attempted"))).toBe(false);
+    expect(readdirSync(inbox).some((n) => n.includes(".tmp-"))).toBe(false);
+
+    expect(await deliver(event, new Map())).toBe("DELIVERED");
+    expect(existsSync(join(inbox, "D123-4.1.json.sent"))).toBe(true);
+
+    const threadsPath = join(env.DORI_HOME, "slack-threads.json");
+    const saved = readFileSync(threadsPath, "utf8");
+    await expect(
+      deliver(
+        { channel: "D123", ts: "4.2", user: "UOWNER", text: "다음 요청" },
+        new Map(),
+        {
+          writeFileSync(path, data, opts) {
+            if (String(path).includes("slack-threads.json.tmp-")) {
+              writeFileSync(path, "{", opts);
+              throw Object.assign(new Error("EFBIG"), { code: "EFBIG" });
+            }
+            return writeFileSync(path, data, opts);
+          },
+          linkSync,
+          unlinkSync,
+          renameSync,
+        },
+      ),
+    ).rejects.toThrow("EFBIG");
+    expect(readFileSync(threadsPath, "utf8")).toBe(saved);
+    expect(JSON.parse(readFileSync(threadsPath, "utf8"))).toEqual({ "D123:4.1": expect.any(String) });
+  } finally {
+    for (const [key, val] of Object.entries(prevEnv)) {
+      if (val === undefined) delete process.env[key];
+      else process.env[key] = val;
+    }
   }
 });
 
